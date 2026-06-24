@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>HTTPステータス判断木チートシート</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { background-color: #030712; }
+  .fade-in { animation: fadeIn 0.3s ease; }
+  @keyframes fadeIn { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
+</style>
+</head>
+<body class="bg-gray-950 text-gray-100 min-h-screen font-sans">
+<div class="max-w-5xl mx-auto p-4">
+  <h1 class="text-2xl font-bold text-white mb-1">HTTPステータス判断木チートシート</h1>
+  <p class="text-gray-400 text-sm mb-6">APIレスポンスで返すべきステータスコードを対話形式でガイド</p>
+
+  <!-- Tab bar -->
+  <div class="flex gap-2 mb-6 border-b border-gray-800">
+    <button onclick="setTab('tree')" id="tabTree" class="px-4 py-2 text-sm font-medium border-b-2 border-blue-500 text-blue-400 -mb-px" aria-selected="true" role="tab">判断木</button>
+    <button onclick="setTab('search')" id="tabSearch" class="px-4 py-2 text-sm font-medium text-gray-400 hover:text-gray-200 -mb-px border-b-2 border-transparent transition" role="tab">コード検索</button>
+    <button onclick="setTab('mistakes')" id="tabMistakes" class="px-4 py-2 text-sm font-medium text-gray-400 hover:text-gray-200 -mb-px border-b-2 border-transparent transition" role="tab">よくある間違いTop5</button>
+  </div>
+
+  <!-- Decision Tree Tab -->
+  <div id="tabContent_tree">
+    <div id="breadcrumb" class="text-xs text-gray-500 mb-4 min-h-5"></div>
+    <div id="questionCard" class="bg-gray-900 rounded-xl p-6 border border-gray-800 fade-in"></div>
+    <button onclick="resetTree()" class="mt-4 text-sm text-gray-400 hover:text-gray-200 transition" aria-label="判断木をリセット">← 最初から</button>
+  </div>
+
+  <!-- Search Tab -->
+  <div id="tabContent_search" class="hidden">
+    <div class="mb-4">
+      <input id="searchInput" type="text" placeholder="コード番号 or 名前で検索 (例: 404, Not Found)" class="w-full bg-gray-800 border border-gray-700 rounded px-4 py-2.5 text-sm focus:outline-none focus:border-blue-500" aria-label="HTTPステータスコード検索">
+    </div>
+    <div class="flex gap-2 mb-4 flex-wrap">
+      <button onclick="filterCategory('all')" class="category-btn active text-xs px-3 py-1 rounded bg-gray-700 text-white border border-gray-600">全て</button>
+      <button onclick="filterCategory('2xx')" class="category-btn text-xs px-3 py-1 rounded bg-gray-800 text-gray-300 border border-gray-700 hover:bg-gray-700">2xx 成功</button>
+      <button onclick="filterCategory('3xx')" class="category-btn text-xs px-3 py-1 rounded bg-gray-800 text-gray-300 border border-gray-700 hover:bg-gray-700">3xx リダイレクト</button>
+      <button onclick="filterCategory('4xx')" class="category-btn text-xs px-3 py-1 rounded bg-gray-800 text-gray-300 border border-gray-700 hover:bg-gray-700">4xx クライアントエラー</button>
+      <button onclick="filterCategory('5xx')" class="category-btn text-xs px-3 py-1 rounded bg-gray-800 text-gray-300 border border-gray-700 hover:bg-gray-700">5xx サーバーエラー</button>
+    </div>
+    <div id="codeList" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+  </div>
+
+  <!-- Mistakes Tab -->
+  <div id="tabContent_mistakes" class="hidden">
+    <div id="mistakesContent" class="space-y-4"></div>
+  </div>
+</div>
+
+<script>
+// HTTP Status Codes database
+const CODES = [
+  { code:200, name:'OK', cat:'2xx', desc:'リクエスト成功。GETのレスポンスボディにリソースを含む。', use:'GET/PUT/PATCH 成功時', rfc:'RFC 9110 §15.3.1' },
+  { code:201, name:'Created', cat:'2xx', desc:'リソースの作成成功。Locationヘッダで新リソースURLを示す。', use:'POST で新リソース作成成功時', rfc:'RFC 9110 §15.3.2' },
+  { code:202, name:'Accepted', cat:'2xx', desc:'リクエストを受け付けたが処理は未完了。非同期処理に使用。', use:'非同期ジョブ受付時', rfc:'RFC 9110 §15.3.3' },
+  { code:204, name:'No Content', cat:'2xx', desc:'成功したがレスポンスボディなし。', use:'DELETE 成功・PATCH で返すものがない時', rfc:'RFC 9110 §15.3.5' },
+  { code:206, name:'Partial Content', cat:'2xx', desc:'Rangeリクエストの部分的なレスポンス。', use:'動画/ファイルの範囲取得', rfc:'RFC 9110 §15.3.7' },
+  { code:301, name:'Moved Permanently', cat:'3xx', desc:'リソースが恒久的に移動。クライアントはURLを更新すべき。', use:'URL変更・旧エンドポイント廃止時', rfc:'RFC 9110 §15.4.2' },
+  { code:302, name:'Found', cat:'3xx', desc:'一時的なリダイレクト。メソッドがGETに変わる場合がある。', use:'一時的なページ移動', rfc:'RFC 9110 §15.4.3' },
+  { code:304, name:'Not Modified', cat:'3xx', desc:'キャッシュが有効。ボディなしで返す。', use:'If-None-Match / If-Modified-Since ヒット時', rfc:'RFC 9110 §15.4.5' },
+  { code:307, name:'Temporary Redirect', cat:'3xx', desc:'一時リダイレクト。元のHTTPメソッドを保持。', use:'POSTを保持したまま一時リダイレクト', rfc:'RFC 9110 §15.4.8' },
+  { code:308, name:'Permanent Redirect', cat:'3xx', desc:'恒久リダイレクト。元のHTTPメソッドを保持。', use:'POSTを保持したまま恒久移動', rfc:'RFC 9110 §15.4.9' },
+  { code:400, name:'Bad Request', cat:'4xx', desc:'リクエストの構文・パラメータが不正。', use:'バリデーションエラー・型不一致', rfc:'RFC 9110 §15.5.1' },
+  { code:401, name:'Unauthorized', cat:'4xx', desc:'認証が必要または認証失敗。WWW-Authenticateヘッダを付ける。', use:'未ログイン・トークン無効', rfc:'RFC 9110 §15.5.2' },
+  { code:403, name:'Forbidden', cat:'4xx', desc:'認証済みだがアクセス権限なし。403は"知っているが禁止"。', use:'権限不足・ロール不一致', rfc:'RFC 9110 §15.5.4' },
+  { code:404, name:'Not Found', cat:'4xx', desc:'リソースが存在しない。存在の隠蔽に404を使う場合もある。', use:'ID不一致・削除済みリソース', rfc:'RFC 9110 §15.5.5' },
+  { code:405, name:'Method Not Allowed', cat:'4xx', desc:'そのURLでは許可されていないHTTPメソッド。', use:'GETのみのエンドポイントにPOST', rfc:'RFC 9110 §15.5.6' },
+  { code:408, name:'Request Timeout', cat:'4xx', desc:'サーバーがリクエスト完了を待ちきれなかった。', use:'クライアント接続が遅すぎる時', rfc:'RFC 9110 §15.5.9' },
+  { code:409, name:'Conflict', cat:'4xx', desc:'リソースの現在状態と競合。重複・楽観的ロック失敗など。', use:'重複登録・競合更新', rfc:'RFC 9110 §15.5.10' },
+  { code:410, name:'Gone', cat:'4xx', desc:'404と異なり、リソースが意図的に永続削除された旨を示す。', use:'廃止API・削除済みコンテンツ', rfc:'RFC 9110 §15.5.11' },
+  { code:422, name:'Unprocessable Entity', cat:'4xx', desc:'構文は正しいが意味論的に処理できない。バリデーション詳細向き。', use:'フォームバリデーション失敗', rfc:'RFC 9110 §15.5.21' },
+  { code:429, name:'Too Many Requests', cat:'4xx', desc:'レートリミット超過。Retry-Afterヘッダで再試行可能時刻を示す。', use:'API レートリミット', rfc:'RFC 6585 §4' },
+  { code:500, name:'Internal Server Error', cat:'5xx', desc:'サーバー側の予期しないエラー。詳細を漏らさない。', use:'未捕捉例外・DB接続失敗', rfc:'RFC 9110 §15.6.1' },
+  { code:501, name:'Not Implemented', cat:'5xx', desc:'サーバーがその機能をサポートしていない。', use:'未実装メソッド', rfc:'RFC 9110 §15.6.2' },
+  { code:502, name:'Bad Gateway', cat:'5xx', desc:'上流サーバーから不正なレスポンスを受けた。', use:'プロキシ/ロードバランサー経由エラー', rfc:'RFC 9110 §15.6.3' },
+  { code:503, name:'Service Unavailable', cat:'5xx', desc:'サーバーが一時的に応答不能。メンテナンス中等。', use:'デプロイ中・高負荷・ヘルスチェック失敗', rfc:'RFC 9110 §15.6.4' },
+  { code:504, name:'Gateway Timeout', cat:'5xx', desc:'上流サーバーからのレスポンスがタイムアウト。', use:'上流APIが遅い', rfc:'RFC 9110 §15.6.5' },
+];
+
+// Decision tree structure
+const TREE = {
+  id:'root',
+  q:'リクエストの処理が成功しましたか？',
+  yes: {
+    id:'success',
+    q:'レスポンスボディを返しますか？',
+    yes: {
+      id:'body',
+      q:'新しいリソースを作成しましたか？',
+      yes: { result: 201 },
+      no: {
+        id:'partial',
+        q:'リクエストが非同期処理ですか？',
+        yes: { result: 202 },
+        no: {
+          id:'range',
+          q:'部分的なコンテンツ（Rangeリクエスト）ですか？',
+          yes: { result: 206 },
+          no: { result: 200 }
+        }
+      }
+    },
+    no: { result: 204 }
+  },
+  no: {
+    id:'failure',
+    q:'エラーの原因はクライアント側ですか？',
+    yes: {
+      id:'client',
+      q:'認証・認可に関するエラーですか？',
+      yes: {
+        id:'auth',
+        q:'ユーザーは認証済みですか？（ログイン済み？）',
+        yes: { result: 403 },
+        no: { result: 401 }
+      },
+      no: {
+        id:'noauth',
+        q:'リクエストの形式・パラメータが不正ですか？',
+        yes: {
+          id:'format',
+          q:'意味論的エラー（バリデーション失敗）ですか？',
+          yes: { result: 422 },
+          no: { result: 400 }
+        },
+        no: {
+          id:'resource',
+          q:'リソースが存在しますか？',
+          yes: {
+            id:'exists',
+            q:'HTTPメソッドがそのURLで許可されていますか？',
+            yes: {
+              id:'method',
+              q:'リソースが競合状態（重複・楽観的ロック失敗）ですか？',
+              yes: { result: 409 },
+              no: {
+                id:'rate',
+                q:'レートリミットを超過しましたか？',
+                yes: { result: 429 },
+                no: { result: 400 }
+              }
+            },
+            no: { result: 405 }
+          },
+          no: {
+            id:'gone',
+            q:'リソースは意図的に永続削除されましたか？',
+            yes: { result: 410 },
+            no: { result: 404 }
+          }
+        }
+      }
+    },
+    no: {
+      id:'server',
+      q:'上流サービス（API/DB等）の問題ですか？',
+      yes: {
+        id:'upstream',
+        q:'タイムアウトが発生しましたか？',
+        yes: { result: 504 },
+        no: { result: 502 }
+      },
+      no: {
+        id:'notupstream',
+        q:'サービスが一時的に利用不能（メンテナンス等）ですか？',
+        yes: { result: 503 },
+        no: { result: 500 }
+      }
+    }
+  }
+};
+
+const MISTAKES = [
+  {
+    title:'401 vs 403 の混同',
+    wrong:'認証済みユーザーが権限のないリソースにアクセスした時に 401 を返す',
+    correct:'401 = "誰だかわからない（認証してください）"、403 = "あなたが誰かはわかるが許可しない"',
+    tip:'ログイン済み → 403、未ログイン/トークン無効 → 401',
+    codes: [401, 403]
+  },
+  {
+    title:'200 vs 204 の混同',
+    wrong:'DELETE 成功時に空ボディで 200 を返す',
+    correct:'204 はボディなしの成功専用。DELETE・副作用なしのアクション完了に最適。',
+    tip:'ボディあり → 200、ボディなし → 204',
+    codes: [200, 204]
+  },
+  {
+    title:'400 vs 422 の使い分け',
+    wrong:'フォームのバリデーションエラーに 400 を返す（構造的には正しいJSONだが値が不正）',
+    correct:'400 = JSON構文エラー等の構造的問題、422 = 構文は正しいが意味論的に処理不能',
+    tip:'REST API のバリデーションエラーには 422 が意図明確',
+    codes: [400, 422]
+  },
+  {
+    title:'404 vs 410 の使い分け',
+    wrong:'廃止したAPIエンドポイントに 404 を返し続ける',
+    correct:'410 Gone は「意図的に永久削除した」シグナル。クライアントがキャッシュを削除し、再試行しないよう促せる。',
+    tip:'削除済み確定リソース → 410、存在確認できない → 404',
+    codes: [404, 410]
+  },
+  {
+    title:'500 vs 503 の使い分け',
+    wrong:'デプロイ中・メンテナンス中に 500 を返す',
+    correct:'503 Service Unavailable はヘルスチェック連携・Retry-After付与で正常ロールアウトに使える。500は予期せぬ内部エラー専用。',
+    tip:'予定停止/高負荷 → 503、バグ/未捕捉例外 → 500',
+    codes: [500, 503]
+  }
+];
+
+// State
+let path = [];
+let current = TREE;
+let activeCategory = 'all';
+
+function getCodeInfo(code) { return CODES.find(c => c.code === code); }
+
+function renderQuestion(node) {
+  const el = document.getElementById('questionCard');
+  if (node.result) {
+    const info = getCodeInfo(node.result);
+    const catColor = { '2xx':'text-green-400', '3xx':'text-yellow-400', '4xx':'text-orange-400', '5xx':'text-red-400' };
+    el.innerHTML = `
+      <div class="text-center fade-in">
+        <div class="text-6xl font-mono font-black ${catColor[info.cat]} mb-2">${info.code}</div>
+        <div class="text-xl font-semibold text-white mb-3">${info.name}</div>
+        <div class="text-gray-300 text-sm mb-3 max-w-md mx-auto">${info.desc}</div>
+        <div class="flex flex-wrap gap-3 justify-center mb-4">
+          <span class="bg-gray-800 text-gray-300 text-xs px-3 py-1 rounded-full">用途: ${info.use}</span>
+          <span class="bg-gray-800 text-gray-500 text-xs px-3 py-1 rounded-full">${info.rfc}</span>
+        </div>
+        <button onclick="copyCode(${info.code})" class="bg-blue-600 hover:bg-blue-700 text-white px-5 py-2 rounded text-sm mr-2 transition" aria-label="${info.code}をコピー">コードをコピー</button>
+        <button onclick="resetTree()" class="bg-gray-700 hover:bg-gray-600 text-white px-5 py-2 rounded text-sm transition" aria-label="判断木をリセット">最初から</button>
+      </div>`;
+    renderBreadcrumb();
+    return;
+  }
+  el.innerHTML = `
+    <div class="fade-in">
+      <p class="text-xs text-gray-500 mb-2">質問 ${path.length + 1} / 最大7</p>
+      <p class="text-lg font-semibold text-white mb-6">${node.q}</p>
+      <div class="flex gap-4">
+        <button onclick="answer(true)" class="flex-1 bg-green-700 hover:bg-green-600 text-white py-3 rounded-lg font-semibold text-lg transition" aria-label="はい">✓ はい</button>
+        <button onclick="answer(false)" class="flex-1 bg-red-800 hover:bg-red-700 text-white py-3 rounded-lg font-semibold text-lg transition" aria-label="いいえ">✗ いいえ</button>
+      </div>
+    </div>`;
+  renderBreadcrumb();
+}
+
+function renderBreadcrumb() {
+  const el = document.getElementById('breadcrumb');
+  if (!path.length) { el.textContent = ''; return; }
+  el.innerHTML = path.map((p,i) => `<span class="${p.ans?'text-green-400':'text-red-400'}">${p.q.slice(0,30)}… → ${p.ans?'はい':'いいえ'}</span>`).join('<span class="mx-1 text-gray-700"> › </span>');
+}
+
+function answer(yes) {
+  path.push({ q: current.q, ans: yes });
+  current = yes ? current.yes : current.no;
+  renderQuestion(current);
+}
+
+function resetTree() { path = []; current = TREE; renderQuestion(current); }
+
+function copyCode(code) {
+  navigator.clipboard.writeText(String(code)).then(() => {
+    const btn = event.target; btn.textContent = 'コピー済！';
+    setTimeout(() => btn.textContent = 'コードをコピー', 2000);
+  });
+}
+
+// Search
+function renderCodeList(codes) {
+  document.getElementById('codeList').innerHTML = codes.map(c => {
+    const catColor = { '2xx':'border-green-500', '3xx':'border-yellow-500', '4xx':'border-orange-500', '5xx':'border-red-500' };
+    const textColor = { '2xx':'text-green-400', '3xx':'text-yellow-400', '4xx':'text-orange-400', '5xx':'text-red-400' };
+    return `<div class="bg-gray-900 rounded-lg p-4 border-l-4 ${catColor[c.cat]} border border-gray-800">
+      <div class="flex items-baseline gap-2 mb-1">
+        <span class="${textColor[c.cat]} font-mono font-bold text-xl">${c.code}</span>
+        <span class="text-white font-semibold">${c.name}</span>
+        <button onclick="copyCode(${c.code})" class="ml-auto text-xs text-gray-500 hover:text-gray-300 transition" aria-label="${c.code}をコピー">コピー</button>
+      </div>
+      <p class="text-gray-300 text-sm mb-2">${c.desc}</p>
+      <p class="text-xs text-gray-500">用途: ${c.use}</p>
+      <p class="text-xs text-gray-600">${c.rfc}</p>
+    </div>`;
+  }).join('');
+}
+
+function filterCategory(cat) {
+  activeCategory = cat;
+  document.querySelectorAll('.category-btn').forEach(b => {
+    b.classList.remove('active','bg-gray-700','text-white');
+    b.classList.add('bg-gray-800','text-gray-300');
+  });
+  event.target.classList.add('active','bg-gray-700','text-white');
+  event.target.classList.remove('bg-gray-800','text-gray-300');
+  applySearch();
+}
+
+function applySearch() {
+  const q = document.getElementById('searchInput').value.toLowerCase();
+  let filtered = CODES;
+  if (activeCategory !== 'all') filtered = filtered.filter(c => c.cat === activeCategory);
+  if (q) filtered = filtered.filter(c => c.code.toString().includes(q) || c.name.toLowerCase().includes(q) || c.desc.toLowerCase().includes(q));
+  renderCodeList(filtered);
+}
+
+document.getElementById('searchInput').addEventListener('input', applySearch);
+
+// Mistakes
+function renderMistakes() {
+  document.getElementById('mistakesContent').innerHTML = MISTAKES.map((m,i) => `
+    <div class="bg-gray-900 rounded-xl p-5 border border-gray-800 fade-in">
+      <h3 class="text-base font-bold text-white mb-3">${i+1}. ${m.title}</h3>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
+        <div class="bg-red-950/50 border border-red-900/50 rounded-lg p-3">
+          <p class="text-xs text-red-400 font-semibold mb-1">❌ よくある間違い</p>
+          <p class="text-sm text-gray-300">${m.wrong}</p>
+        </div>
+        <div class="bg-green-950/50 border border-green-900/50 rounded-lg p-3">
+          <p class="text-xs text-green-400 font-semibold mb-1">✓ 正しい使い分け</p>
+          <p class="text-sm text-gray-300">${m.correct}</p>
+        </div>
+      </div>
+      <div class="bg-blue-950/30 border border-blue-900/40 rounded-lg px-3 py-2 text-sm text-blue-300">
+        💡 <strong>判断ポイント:</strong> ${m.tip}
+      </div>
+    </div>`).join('');
+}
+
+// Tab switching
+function setTab(tab) {
+  ['tree','search','mistakes'].forEach(t => {
+    document.getElementById('tabContent_'+t).classList.toggle('hidden', t !== tab);
+    const btn = document.getElementById('tab'+t.charAt(0).toUpperCase()+t.slice(1));
+    if (btn) {
+      btn.classList.toggle('border-blue-500', t===tab);
+      btn.classList.toggle('text-blue-400', t===tab);
+      btn.classList.toggle('border-transparent', t!==tab);
+      btn.classList.toggle('text-gray-400', t!==tab);
+    }
+  });
+  if (tab === 'search') { renderCodeList(CODES); }
+  if (tab === 'mistakes') { renderMistakes(); }
+}
+
+// Init
+renderQuestion(current);
+</script>
+</body>
+</html>
